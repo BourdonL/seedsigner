@@ -538,3 +538,34 @@ class ToolsAddressExplorerAddressListScreen(ButtonListScreen):
         self.button_data.append(ButtonOption(button_label, right_icon_name=SeedSignerIconConstants.CHEVRON_RIGHT))
 
         super().__post_init__()
+
+
+@dataclass
+class PassphraseDisplayScreen(ButtonListScreen):
+    passphrase_words: list = None
+
+    def __post_init__(self):
+        self.title = _("Your Passphrase")
+        self.is_bottom_list = True
+        super().__post_init__()
+
+        passphrase_text = "  ".join(self.passphrase_words)
+
+        self.components.append(TextArea(
+            text=passphrase_text,
+            font_name=GUIConstants.FIXED_WIDTH_EMPHASIS_FONT_NAME,
+            font_size=GUIConstants.get_body_font_size(),
+            screen_y=self.top_nav.height + GUIConstants.COMPONENT_PADDING,
+        ))
+
+
+@dataclass
+class PassphraseGuidanceScreen(ButtonListScreen):
+    def __post_init__(self):
+        self.title = _("Important")
+        self.is_bottom_list = True
+        super().__post_init__()
+        self.components.append(TextArea(
+            text=_("This passphrase is virtually impossible to brute-force. Write it down exactly as shown and store it securely."),
+            screen_y=self.top_nav.height + GUIConstants.COMPONENT_PADDING,
+        ))

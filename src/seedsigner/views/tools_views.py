@@ -25,10 +25,10 @@ class ToolsMenuView(View):
     KEYBOARD = ButtonOption("Calc 12th/24th word", FontAwesomeIconConstants.KEYBOARD)
     ADDRESS_EXPLORER = ButtonOption("Address explorer")
     VERIFY_ADDRESS = ButtonOption("Verify address")
+    PASSPHRASE = ButtonOption("Generate passphrase", FontAwesomeIconConstants.DICE)
 
     def run(self):
-        button_data = [self.IMAGE, self.DICE, self.KEYBOARD, self.ADDRESS_EXPLORER, self.VERIFY_ADDRESS]
-
+        button_data = [self.IMAGE, self.DICE, self.KEYBOARD, self.ADDRESS_EXPLORER, self.VERIFY_ADDRESS, self.PASSPHRASE]
         selected_menu_num = self.run_screen(
             ButtonListScreen,
             title=_("Tools"),
@@ -55,7 +55,8 @@ class ToolsMenuView(View):
             from seedsigner.views.scan_views import ScanAddressView
             return Destination(ScanAddressView)
 
-
+        elif button_data[selected_menu_num] == self.PASSPHRASE:
+            return Destination(PassphraseWordCountView)
 
 """****************************************************************************
     Image entropy Views
@@ -746,3 +747,246 @@ class ToolsAddressExplorerAddressView(View):
     
         # Exiting/Cancelling the QR display screen always returns to the list
         return Destination(ToolsAddressExplorerAddressListView, view_args=dict(is_change=self.is_change, start_index=self.start_index, selected_button_index=self.index - self.start_index, initial_scroll=self.parent_initial_scroll), skip_current_view=True)
+
+
+
+"""****************************************************************************
+    Passphrase Generator Views
+****************************************************************************"""
+class PassphraseWordCountView(View):
+    SIX = ButtonOption("6 words (~78 bits)", return_data=6)
+    TEN = ButtonOption("10 words (~129 bits)", return_data=10)
+
+    def run(self):
+        button_data = [self.SIX, self.TEN]
+
+        selected_menu_num = self.run_screen(
+            ButtonListScreen,
+            title=_("Passphrase Strength"),
+            is_bottom_list=True,
+            is_button_text_centered=True,
+            button_data=button_data,
+        )
+
+        if selected_menu_num == RET_CODE__BACK_BUTTON:
+            return Destination(BackStackView)
+
+        return Destination(
+            PassphraseEntropySourceView,
+            view_args=dict(num_words=button_data[selected_menu_num].return_data),
+        )
+
+
+
+class PassphraseEntropySourceView(View):
+    CAMERA = ButtonOption("Camera", FontAwesomeIconConstants.CAMERA)
+    DICE = ButtonOption("Dice rolls", FontAwesomeIconConstants.DICE)
+
+    def __init__(self, num_words: int):
+        super().__init__()
+        self.num_words = num_words
+
+    def run(self):
+        button_data = [self.CAMERA, self.DICE]
+
+        selected_menu_num = self.run_screen(
+            ButtonListScreen,
+            title=_("Entropy Source"),
+            is_bottom_list=True,
+            is_button_text_centered=True,
+            button_data=button_data,
+        )
+
+        if selected_menu_num == RET_CODE__BACK_BUTTON:
+            return Destination(BackStackView)
+
+        if button_data[selected_menu_num] == self.CAMERA:
+            return Destination(
+                PassphraseCameraEntryView,
+                view_args=dict(num_words=self.num_words),
+            )
+        if button_data[selected_menu_num] == self.DICE:
+            return Destination(
+                PassphraseDiceEntryView,
+                view_args=dict(num_words=self.num_words),
+            )
+
+
+
+class PassphraseCameraEntryView(View):
+    def __init__(self, num_words: int):
+        super().__init__()
+        self.num_words = num_words
+
+    def run(self):
+        from seedsigner.gui.screens.tools_screens import ToolsImageEntropyLivePreviewScreen
+        self.controller.image_entropy_preview_frames = None
+        ret = self.run_screen(ToolsImageEntropyLivePreviewScreen)
+
+        if ret == RET_CODE__BACK_BUTTON:
+            return Destination(BackStackView)
+
+        self.controller.image_entropy_preview_frames = ret
+        return Destination(
+            PassphraseCameraFinalizeView,
+            view_args=dict(num_words=self.num_words),
+        )
+
+
+
+class PassphraseCameraFinalizeView(View):
+    def __init__(self, num_words: int):
+        super().__init__()
+        self.num_words = num_words
+
+    def run(self):
+        import hashlib
+        import time
+        import os
+        from seedsigner.hardware.camera import Camera
+        from seedsigner.gui.screens.screen import LoadingScreenThread
+
+        self.loading_screen = LoadingScreenThread(text=_("Calculating..."))
+        self.loading_screen.start()
+
+        try:
+            camera = Camera.get_instance()
+            max_dim = max(self.canvas_width, self.canvas_height)
+            camera.start_single_frame_mode(resolution=(2*max_dim, 2*max_dim))
+            time.sleep(0.25)
+            final_image = camera.capture_frame()
+            camera.stop_single_frame_mode()
+
+            preview_images = self.controller.image_entropy_preview_frames
+
+            try:
+                stream = os.popen("cat /proc/cpuinfo | grep Serial")
+                output = stream.read()
+                serial_num = output.split(":")[-1].strip().encode('utf-8')
+                hash_bytes = hashlib.sha256(serial_num).digest()
+            except Exception:
+                hash_bytes = b'0'
+
+            hash_bytes = hashlib.sha256(hash_bytes + str(time.time()).encode('utf-8')).digest()
+
+            for frame in preview_images:
+                hash_bytes = hashlib.sha256(hash_bytes + frame.tobytes()).digest()
+
+            entropy_bytes = hashlib.sha256(hash_bytes + final_image.tobytes()).digest()
+
+            self.controller.image_entropy_preview_frames = None
+            self.controller.image_entropy_final_image = None
+
+            from seedsigner.helpers.passphrase import generate_passphrase_from_bytes
+            passphrase_words = generate_passphrase_from_bytes(entropy_bytes, num_words=self.num_words)
+
+        finally:
+            self.loading_screen.stop()
+
+        return Destination(
+            PassphraseDisplayView,
+            view_args=dict(passphrase_words=passphrase_words),
+        )
+
+
+
+class PassphraseDiceEntryView(View):
+    TOTAL_ROLLS = 50
+
+    def __init__(self, num_words: int):
+        super().__init__()
+        self.num_words = num_words
+
+    def run(self):
+        from seedsigner.gui.screens.tools_screens import ToolsDiceEntropyEntryScreen
+
+        ret = self.run_screen(
+            ToolsDiceEntropyEntryScreen,
+            return_after_n_chars=self.TOTAL_ROLLS,
+        )
+
+        if ret == RET_CODE__BACK_BUTTON:
+            return Destination(BackStackView)
+
+        from seedsigner.helpers.passphrase import generate_passphrase_from_dice
+        passphrase_words = generate_passphrase_from_dice(ret, num_words=self.num_words)
+
+        return Destination(
+            PassphraseDisplayView,
+            view_args=dict(passphrase_words=passphrase_words),
+        )
+
+
+
+class PassphraseDisplayView(View):
+    NEXT = ButtonOption("Next")
+
+    def __init__(self, passphrase_words: list):
+        super().__init__()
+        self.passphrase_words = passphrase_words
+
+    def run(self):
+        from seedsigner.gui.screens.tools_screens import PassphraseDisplayScreen
+
+        selected_menu_num = self.run_screen(
+            PassphraseDisplayScreen,
+            passphrase_words=self.passphrase_words,
+            button_data=[self.NEXT],
+        )
+
+        if selected_menu_num == RET_CODE__BACK_BUTTON:
+            return Destination(BackStackView)
+
+        return Destination(
+            PassphraseGuidanceView,
+            view_args=dict(passphrase_words=self.passphrase_words),
+        )
+
+
+
+class PassphraseGuidanceView(View):
+    NEXT = ButtonOption("Show again")
+
+    def __init__(self, passphrase_words: list):
+        super().__init__()
+        self.passphrase_words = passphrase_words
+
+    def run(self):
+        from seedsigner.gui.screens.tools_screens import PassphraseGuidanceScreen
+
+        selected_menu_num = self.run_screen(
+            PassphraseGuidanceScreen,
+            button_data=[self.NEXT],
+        )
+
+        if selected_menu_num == RET_CODE__BACK_BUTTON:
+            return Destination(BackStackView)
+
+        return Destination(
+            PassphraseFinalDisplayView,
+            view_args=dict(passphrase_words=self.passphrase_words),
+        )
+
+
+
+class PassphraseFinalDisplayView(View):
+    DONE = ButtonOption("Done")
+
+    def __init__(self, passphrase_words: list):
+        super().__init__()
+        self.passphrase_words = passphrase_words
+
+    def run(self):
+        from seedsigner.gui.screens.tools_screens import PassphraseDisplayScreen
+
+        selected_menu_num = self.run_screen(
+            PassphraseDisplayScreen,
+            passphrase_words=self.passphrase_words,
+            button_data=[self.DONE],
+        )
+
+        if selected_menu_num == RET_CODE__BACK_BUTTON:
+            return Destination(BackStackView)
+
+        from seedsigner.views.view import MainMenuView
+        return Destination(MainMenuView, clear_history=True)
